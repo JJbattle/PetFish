@@ -7,6 +7,12 @@ extends Control
 
 const StatusStore = preload("res://scripts/status_store.gd")
 const TranscriptTail = preload("res://scripts/transcript_tail.gd")
+const MascotPlayer = preload("res://scripts/mascot_player.gd")
+var _mascot: MascotPlayer
+var _mascot_mask: Image
+var _mascot_bounds := Rect2()
+
+const QuickMenu = preload("res://scripts/quick_menu.gd")
 const Silhouette = preload("res://scripts/silhouette.gd")
 const Reminders = preload("res://scripts/reminders.gd")
 const SettingsPanel = preload("res://scripts/settings_panel.gd")
@@ -31,7 +37,7 @@ const PET_TARGET_H := 170.0
 const PET_BOTTOM := 472.0
 const PET_CENTER_X := 168.0
 const POLL_INTERVAL := 0.5
-const HOVER_GRACE := 0.25
+const HOVER_GRACE := 0.55
 const SLACK_AFTER := 600.0
 # Slack "偷着乐" beat: while she reads prone, the face flips to the happy eye and
 # mouth attachments for a short stretch, then back to neutral, on a randomized
@@ -50,9 +56,7 @@ const NOTICE_SECS := 8.0
 # Bubble / card positions are derived from the pet's live on-screen box in
 # _layout_ui(), so they track PET_TARGET_H instead of being hard-coded for one
 # size (the 170 px pet sits lower than the old 340 px one, so fixed rects drift).
-## Right-click menu size: six 30 px buttons plus padding.  Also used to clamp
-## its top so the taller menu still fits inside WIN_SIZE.
-const MENU_SIZE := Vector2(150, 218)
+const MENU_SIZE := QuickMenu.SIZE
 
 # Geometry of the rig's visible content, measured from a setup-pose capture:
 # source alpha bbox and the node-local origin it maps from.  The rig is 1:1
@@ -147,7 +151,7 @@ var _project_label: Label
 var _water_line: Label
 var _panel_rect := Rect2()
 
-var _menu: Panel
+var _menu: QuickMenu
 var _menu_rect := Rect2()
 var _menu_pos := Vector2.ZERO
 var _menu_open := false
@@ -183,6 +187,8 @@ var _attention_clip := ""
 ## sit act from the bubble (clicking it reveals a small action card above it);
 ## alarm and memo reveal the chat card's top banner on that same click.
 var _notice_kind := ""
+var _pending: Array[Dictionary] = []
+var _manual_pick := false
 ## The small action card shown for a water/sit reminder, so the user can log water
 ## or start the follow-along without opening the chat card at all.
 var _notice_card: Panel
@@ -414,6 +420,8 @@ func _placeholder_silhouette() -> Image:
 ## Point hit-testing and the Windows draw region at the rig that is currently
 ## on screen; the passthrough polygon is rebuilt because it clips drawing.
 func _apply_silhouette(rig_name: String) -> void:
+	if _mascot != null and _mascot.visible:
+		return
 	if _sil_images.has(rig_name) and _sil_rects.has(rig_name):
 		_pet_image = _sil_images[rig_name]
 		_sil_rect = _sil_rects[rig_name]
@@ -475,7 +483,7 @@ func _layout_ui() -> void:
 	# The info card lives in the right-hand column, stacked just above the menu,
 	# so the head-top stays clear for the chat bubble / chat card alone.  While it
 	# is up, the one-line bubble hides (see _refresh_texts) so they never overlap.
-	_panel_rect = Rect2(col_x, card_top - 142.0 - 8.0, 256.0, 142.0)
+	_panel_rect = Rect2(col_x, minf(card_top, WIN_SIZE.y - MENU_SIZE.y - 6.0) - 150.0, 256.0, 142.0)
 	# The menu is taller than the info card, so clamp it to stay on screen.
 	_menu_pos = Vector2(col_x, minf(card_top, WIN_SIZE.y - MENU_SIZE.y - 6.0))
 	# The settings card holds real controls, so it keeps the full column width.
@@ -524,32 +532,10 @@ func _build_ui() -> void:
 	_water_line = _place_label(_panel, Vector2(15.0, 101.0), Vector2(inner_w, 20.0), 12, C_DIM)
 	add_child(_panel)
 
-	_menu = _make_panel(Rect2(Vector2.ZERO, MENU_SIZE))
+	_menu = QuickMenu.new()
+	_menu.setup(_font)
 	_menu.visible = false
-	var menu_box := VBoxContainer.new()
-	menu_box.position = Vector2(12.0, 9.0)
-	menu_box.size = Vector2(MENU_SIZE.x - 24.0, MENU_SIZE.y - 18.0)
-	menu_box.add_theme_constant_override("separation", 4)
-	_menu.add_child(menu_box)
-
-	for item in [
-		["喝水打卡", "water"],
-		["提醒设置", "settings"],
-		["检查更新", "update"],
-		["同步投喂", "feed"],
-		["切换会话", "cycle"],
-		["取消固定", "unpin"],
-		["退出", "quit"],
-	]:
-		var button := Button.new()
-		button.text = item[0]
-		button.focus_mode = Control.FOCUS_NONE
-		button.custom_minimum_size = Vector2(MENU_SIZE.x - 24.0, 30)
-		if _font != null:
-			button.add_theme_font_override("font", _font)
-			button.add_theme_font_size_override("font_size", 14)
-		button.pressed.connect(_on_menu_action.bind(item[1]))
-		menu_box.add_child(button)
+	_menu.action_selected.connect(_on_menu_action)
 	add_child(_menu)
 
 	_chat_panel = ChatPanel.new()
@@ -668,6 +654,7 @@ func _reveal_feed() -> void:
 	_feed_text = ""
 	_open_chat(false)
 	_chat_panel.feed_message(text)
+	_react("feed")
 
 
 ## A soft two-tone ping, synthesised so the project needs no audio asset.
@@ -693,30 +680,54 @@ func _build_chime() -> AudioStreamWAV:
 
 
 func _on_notice(kind: String, text: String) -> void:
+	_receive_notice(kind, text, true)
+
+
+func _receive_notice(kind: String, text: String, ring: bool) -> void:
+	# An alarm must ring even when a habit prompt is still waiting.
+	if kind == "alarm" and _notice_kind in ["water", "sit"] and not _activity_active and not _awaiting_activity():
+		_pending.push_front({"kind": _notice_kind, "text": _bubble_notice, "ring": false})
+		_hide_notice_card()
+		_notice_kind = ""
+	if _notice_kind != "" or _activity_active or _awaiting_activity():
+		if kind in ["sit", "water"]:
+			if kind == _notice_kind:
+				return
+			for item in _pending:
+				if item.kind == kind:
+					return
+		_pending.append({"kind": kind, "text": text, "ring": kind != "alarm"})
+		if kind == "alarm":
+			_play_chime()
+		return
 	_attention_clip = str({"water": "water_remind", "sit": "hop_sit",
 		"alarm": "hop_alarm", "memo": "hop_memo"}.get(kind, "hop_memo"))
 	_show_notice(text, kind)
+	_react(kind, 4 if kind == "alarm" else 2)
 	# A drink finishes safely; cards temporarily take priority over the loop.
 	if not _chain_busy() and not _presenting():
 		_enter_state()
-	_play_chime()
+	if ring:
+		_play_chime()
 
 
 func _on_water_logged(ml: int, total: int, goal: int) -> void:
-	_attention_clip = ""
-	_bubble_notice = ""
-	_notice_kind = ""
-	# Logging water resolves the pending drink reminder, so drop its banner (and
-	# the bubble action card) too.
-	_chat_panel.clear_reminder()
-	_hide_notice_card()
+	_pending = _pending.filter(func(item): return item.kind != "water")
+	if _notice_kind == "water":
+		_dismiss_notice()
 	var left := maxi(0, goal - total)
 	var text := "陪你喝了 %d ml · 今天 %d ml" % [ml, total]
 	if left <= 0:
 		text = "喝够啦！今天 %d ml" % total
 	elif left <= 300:
 		text = "陪你喝了 %d ml，还差 %d ml" % [ml, left]
-	_show_notice(text)
+	if _notice_kind == "" and not _activity_active and not _awaiting_activity():
+		_show_notice(text)
+	else:
+		_chat_panel.notice(text)
+		_refresh_texts()
+	if _notice_kind == "":
+		_react("drink", 3)
 	# A bigger amount means more sips: 100 / 250 / 500 ml -> 1 / 2 / 3.
 	# The opaque ceramic cup keeps a stable two-handed grip throughout.
 	var sips := clampi(int(round(float(ml) / SIP_ML)), 1, 3)
@@ -735,23 +746,37 @@ func _show_notice(text: String, kind: String = "") -> void:
 		# pops the action card or the chat panel open on its own.  Acting on it is
 		# the user's click -- the bubble opens the action card (water/sit) or the
 		# chat card with its banner (alarm/memo, armed below).
-		_close_chat()
+		if kind in ["water", "sit"]:
+			_close_chat()
 		_bubble_notice = text
 		if kind == "alarm" or kind == "memo":
+			_chat_auto_close = false
 			_chat_panel.reminder(text)
 		_refresh_texts()
 		_update_passthrough()
 		return
 	# A plain drink-logged notice is informational: append it to the log and let
 	# the panel close itself after NOTICE_SECS.
-	if not _chat_open:
+	if not _chat_open and not _settings_open:
 		_open_chat(false)
 	_chat_panel.notice(text)
 	_notice_timer = NOTICE_SECS
 	_chat_auto_close = true
 
 
+func _awaiting_activity() -> bool:
+	return _activity != null and _activity.state() == "awaiting_confirmation"
+
+
+func _next_notice() -> void:
+	if _notice_kind == "" and not _pending.is_empty():
+		var item: Dictionary = _pending.pop_front()
+		_receive_notice(item.kind, item.text, item.ring)
+
+
 func _dismiss_notice() -> void:
+	if _mascot != null and _mascot.visible and _notice_kind != "":
+		_mascot.settle()
 	_attention_clip = ""
 	_bubble_notice = ""
 	_notice_kind = ""
@@ -759,6 +784,7 @@ func _dismiss_notice() -> void:
 	_hide_notice_card()
 	_notice_timer = 0.0
 	_chat_auto_close = false
+	_next_notice()
 	_refresh_texts()
 	if not _chain_busy() and not _presenting():
 		_enter_state()
@@ -780,18 +806,20 @@ func _show_notice_card(kind: String, text: String) -> void:
 	_notice_card_box.add_child(title)
 	if kind == "water":
 		for item in [["🥤 150 ml", "log_150"], ["🥤 250 ml", "log_250"],
-				["🥤 500 ml", "log_500"], ["稍后", "later"]]:
+				["🥤 500 ml", "log_500"], ["10 分钟后提醒", "later"]]:
 			_notice_card_box.add_child(_action_button(item[0], item[1]))
 	else:
 		for item in [["跟我动 1 分钟", "activity"], ["我已经活动了", "stood"],
-				["稍后", "later"]]:
+				["10 分钟后提醒", "later"]]:
 			_notice_card_box.add_child(_action_button(item[0], item[1]))
 	_notice_card.position = _notice_card_rect.position
 	_notice_card.visible = true
+	_update_passthrough()
 
 
 ## The follow-along's first tap: choose one of the three routines in place.
-func _show_activity_pick() -> void:
+func _show_activity_pick(manual := false) -> void:
+	_manual_pick = manual
 	if _notice_card == null:
 		return
 	_clear_notice_card()
@@ -802,6 +830,7 @@ func _show_activity_pick() -> void:
 			["肩膀放松", "activity_c"], ["返回", "activity_back"]]:
 		_notice_card_box.add_child(_action_button(item[0], item[1]))
 	_notice_card.visible = true
+	_update_passthrough()
 
 
 func _clear_notice_card() -> void:
@@ -816,6 +845,8 @@ func _clear_notice_card() -> void:
 func _hide_notice_card() -> void:
 	if _notice_card != null:
 		_notice_card.visible = false
+		_manual_pick = false
+		_update_passthrough()
 
 
 func _action_button(text: String, action: String) -> Button:
@@ -843,12 +874,18 @@ func _on_notice_action(action: String) -> void:
 			# "I already moved": confirm the activity, then settle back.
 			_reminders.stand_up()
 			_dismiss_notice()
+			if _notice_kind == "":
+				_react("stretch_done", 3)
 		"activity":
 			_show_activity_pick()
 		"activity_a", "activity_b", "activity_c":
 			_start_activity(action)
 		"activity_back":
-			_show_notice_card("sit", _bubble_notice)
+			if _manual_pick:
+				_hide_notice_card()
+				_set_menu_open(true)
+			else:
+				_show_notice_card("sit", _bubble_notice)
 		"activity_pause":
 			if _activity != null:
 				_activity.pause()
@@ -864,7 +901,8 @@ func _on_notice_action(action: String) -> void:
 		"activity_skip":
 			_end_activity(false)
 		"later":
-			_hide_notice_card()
+			_reminders.snooze(_notice_kind)
+			_dismiss_notice()
 
 
 # ---------------------------------------------------------------- activity
@@ -879,8 +917,16 @@ func _start_activity(action: String) -> void:
 		_show_notice_card("sit", "这套动作还在准备中，先试试原地巡逻吧")
 		return
 	_hide_notice_card()
-	_attention_clip = ""
+	if _notice_kind == "sit":
+		_attention_clip = ""
+	# A manual start can interrupt the menu's hand-off animation.
+	if _present_phase != "" and _active_key == "" and _queue.is_empty():
+		_present_phase = ""
+		_chain.clear()
+		_chain_clip = ""
+		_chain_tail = ""
 	_activity_active = true
+	_show_mascot(false)
 	# The follow-along runs on the standing rig (the real character), so the
 	# clips below are standing clips, not the old redrawn activity rig.
 	_request_rig("standing")
@@ -892,7 +938,7 @@ func _start_activity(action: String) -> void:
 
 
 func _tick_activity(delta: float) -> void:
-	if _activity == null:
+	if _activity == null or not _activity_active:
 		return
 	var before: String = _activity.current_clip()
 	_activity.advance(minf(delta, 0.5))
@@ -917,6 +963,7 @@ func _on_activity_finished() -> void:
 	# state pose now that the session owns the stage again.
 	_enter_state()
 	_show_activity_done()
+	_refresh_texts()
 
 
 func _show_activity_done() -> void:
@@ -933,20 +980,26 @@ func _show_activity_done() -> void:
 
 func _end_activity(completed: bool) -> void:
 	_activity_active = false
+	_show_mascot(true)
 	if _activity != null:
 		_activity.stop()
 	_request_rig("standing")
 	_hide_notice_card()
 	if completed:
 		_reminders.stand_up()
+		_pending = _pending.filter(func(item): return item.kind != "sit")
+	if _notice_kind == "sit" and completed:
 		_dismiss_notice()
 	else:
-		# Ended early / "暂不记录": re-offer the sit reminder and resume its bounce.
-		_attention_clip = "hop_sit"
-		_show_notice_card("sit", _bubble_notice)
+		if _notice_kind == "sit":
+			_attention_clip = "hop_sit"
+			_show_notice_card("sit", _bubble_notice)
+		_next_notice()
 		_refresh_texts()
 		if not _chain_busy() and not _presenting():
 			_enter_state()
+	if completed and _notice_kind == "":
+		_react("stretch_done", 3)
 	_update_passthrough()
 
 
@@ -963,6 +1016,7 @@ func _refresh_activity_bar() -> void:
 		_notice_card_box.add_child(_action_button("暂停", "activity_pause"))
 	_notice_card_box.add_child(_action_button("结束", "activity_end"))
 	_notice_card.visible = true
+	_update_passthrough()
 
 
 func _activity_status_text() -> String:
@@ -1037,12 +1091,13 @@ func _close_chat() -> void:
 ## showing.  Clicking outside (in _input) only collapses to the bubble, so the
 ## reminder survives until this is pressed or the user acts on it.
 func _on_chat_closed() -> void:
-	if _attention_clip != "":
+	if _notice_kind in ["alarm", "memo"]:
 		_dismiss_notice()
 	_close_chat()
 
 
 func _on_chat_send(messages: Array) -> void:
+	_react("chat")
 	_deepseek.send(messages)
 
 
@@ -1050,6 +1105,7 @@ func _on_chat_reply(text: String, error: String) -> void:
 	if error != "":
 		_chat_panel.error(error)
 	else:
+		_react("reply")
 		_bubble_speech = text
 		_chat_panel.reply(text)
 		_refresh_texts()
@@ -1108,6 +1164,8 @@ func _process(delta: float) -> void:
 	if _poll_accum >= POLL_INTERVAL:
 		_poll_accum = 0.0
 		_refresh_status()
+	if _mascot != null:
+		_mascot.context = "quiet" if _notice_kind != "" or _chat_open or _settings_open else _state
 	_update_hover(delta)
 	_animate(delta)
 	_tick_happy(delta)
@@ -1142,6 +1200,9 @@ func _set_state(next_state: String) -> void:
 	if next_state == _state:
 		return
 	_state = next_state
+	if _mascot != null:
+		if _notice_kind == "":
+			_react(next_state, 1)
 	_state_age = 0.0
 	if _activity_active:
 		# The follow-along session owns the stage: record the state change but
@@ -1178,6 +1239,17 @@ func _refresh_texts() -> void:
 		_water_line.text = "喝水 %d / %d ml   ·   久坐 %d 分钟" % [
 			_reminders.today_ml(), _reminders.goal_ml(), _reminders.sit_minutes()]
 
+	if _entry.is_empty() and _reminders != null:
+		_state_label.text = "今日进度"
+		_action_label.text = "已喝水  %d / %d ml" % [_reminders.today_ml(), _reminders.goal_ml()]
+		_stats_label.text = "活动计时  %d 分钟" % _reminders.sit_minutes()
+		var remaining := 0
+		for memo in _reminders.memos():
+			if not memo.get("done", false):
+				remaining += 1
+		_project_label.text = "待办  %d 条" % remaining
+		_water_line.text = "拖动可移动  ·  点击气泡查看消息"
+
 	if _chat_open:
 		# An active chat (or a reminder on top of it) owns the head-top spot.
 		_bubble.visible = false
@@ -1211,6 +1283,8 @@ func _current_action() -> String:
 ## first, then live working progress, then the last assistant reply, then the
 ## idle prompt.
 func _bubble_text() -> String:
+	if _awaiting_activity():
+		return "跟练结束 · 点此确认是否完成"
 	if _activity_active:
 		return _activity_status_text()
 	if _bubble_notice != "":
@@ -1571,6 +1645,8 @@ func _request_rig(rig_name: String) -> void:
 
 
 func _apply_rig_modulate() -> void:
+	if _mascot != null and _mascot.visible:
+		return
 	var pulse := _state == "needs_input" and _notice_timer <= 0.0
 	for rig_name in _rigs:
 		var rig: SpineSprite = _rigs[rig_name]
@@ -1787,7 +1863,9 @@ func _set_happy(on: bool) -> void:
 func _update_hover(delta: float) -> void:
 	# The settings or chat card owns the stage while it is up: hover neither
 	# shows the info card nor re-opens the menu on top of it.
-	if _settings_open or _chat_open:
+	if _settings_open or _chat_open or _notice_card.visible or _awaiting_activity():
+		if _menu_open:
+			_set_menu_open(false)
 		_hover_hold = 0.0
 		if _hover:
 			_hover = false
@@ -1843,7 +1921,7 @@ func _hit_test(point: Vector2) -> bool:
 		return true
 	if _panel.visible and _panel_rect.has_point(point):
 		return true
-	if _bubble_rect.has_point(point):
+	if _bubble.visible and _bubble_rect.has_point(point):
 		return true
 	return _pet_hit(point)
 
@@ -1934,11 +2012,14 @@ func _input(event: InputEvent) -> void:
 		# into its action instead: water/sit reveal the quick-action card, and
 		# alarm/memo open the chat card so its banner can be confirmed.
 		if _bubble.visible and _bubble_rect.has_point(mouse):
-			if _activity_active:
+			if _awaiting_activity():
+				_show_activity_done()
+				_update_passthrough()
+			elif _activity_active:
 				# During a follow-along the bubble shows its live status; a click
 				# re-opens the pause/end bar instead of the chat.
 				_refresh_activity_bar()
-			elif _feed_pending:
+			elif _feed_pending and _notice_kind == "":
 				# A pending feed turns the click into consent to reveal it.
 				_reveal_feed()
 			elif _notice_kind == "water" or _notice_kind == "sit":
@@ -1957,14 +2038,19 @@ func _input(event: InputEvent) -> void:
 			DisplayServer.window_start_drag()
 	elif event.button_index == MOUSE_BUTTON_RIGHT:
 		if _pet_hit(mouse) or (_menu_open and _menu_rect.has_point(mouse)):
-			_set_menu_open(not _menu_open)
+			if _menu_open:
+				_menu.show_page("home")
+			else:
+				_set_menu_open(true)
 
 
 func _set_menu_open(open: bool) -> void:
 	# During a follow-along the menu is a non-exercise operation: ignore it so the
 	# right-click (and any lingering hover) can't steal the stage from the pose.
-	if open and _activity_active:
+	if open and (_activity_active or _awaiting_activity() or _notice_card.visible):
 		return
+	if open and not _menu_open:
+		_menu.show_page("home")
 	_menu_open = open
 	_menu.visible = open
 	if open:
@@ -1976,19 +2062,93 @@ func _set_menu_open(open: bool) -> void:
 	_update_passthrough()
 
 
+func _mascot_pose(mask: Image, bounds: Rect2) -> void:
+	_mascot_mask = mask
+	_mascot_bounds = bounds
+	if _mascot.visible:
+		_pet_image = mask
+		_sil_rect = bounds
+		_passthrough_key = ""
+		_update_passthrough()
+
+
+func _show_mascot(on: bool) -> void:
+	if _mascot == null:
+		return
+	_mascot.visible = on
+	_mascot.set_process(on)
+	if on:
+		_mascot.play()
+	else:
+		_mascot.pause()
+	_passthrough_key = ""
+	if on:
+		for rig in _rigs.values():
+			rig.visible = false
+		_mascot_pose(_mascot_mask, _mascot_bounds)
+	else:
+		_apply_silhouette(_shown_rig)
+		_apply_rig_modulate()
+
+
+func _switch_character() -> void:
+	if _mascot != null:
+		_show_mascot(false)
+		_mascot.queue_free()
+		_mascot = null
+		_mascot_mask = null
+		_menu.set_library({})
+		return
+	_mascot = MascotPlayer.new()
+	_mascot.pose_changed.connect(_mascot_pose)
+	if not _mascot.setup():
+		_mascot.free()
+		_mascot = null
+		_on_feed_checked("没有找到角色动作包，请先安装蓝毛小女仆资源。")
+		return
+	add_child(_mascot)
+	move_child(_mascot, 0)
+	_menu.set_library(_mascot.actions)
+	_mascot.context = _state
+	_show_mascot(true)
+	_react(_notice_kind if _notice_kind != "" else _state)
+
+
+func _react(event: String, priority := 2) -> void:
+	if _mascot != null and _mascot.visible:
+		_mascot.react(event, priority)
+
+
 func _on_menu_action(action: String) -> void:
+	if action.begins_with("pose:") and _mascot != null:
+		_mascot.request(action.trim_prefix("pose:"), 3)
 	match action:
 		"quit":
 			get_tree().quit()
 		"water":
 			_reminders.log_water(250)
-		"settings":
+		"exercise":
+			_set_menu_open(false)
+			_show_activity_pick(true)
+			return
+		"memo", "alarm", "settings":
 			_open_settings()
+			if action != "settings":
+				_settings.open_section(action)
+				if action == "memo":
+					_react("writing", 1)
 			return
 		"update":
 			_updater.check_now()
 		"feed":
 			_feed.check_now()
+		"switch_character":
+			_switch_character()
+		"random_pose":
+			if _mascot != null:
+				_mascot.request(_mascot.actions.keys().pick_random(), 3)
+		"launched":
+			_react("game", 3)
 		"cycle":
 			_pinned_id = _store.next_session(str(_entry.get("session_id", "")))
 			_refresh_status()

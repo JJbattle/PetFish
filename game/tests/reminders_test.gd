@@ -35,6 +35,7 @@ func _ready() -> void:
 	r._update()
 	_check(_has("sit"), "坐满一小时会提醒")
 	_check(_text("sit") == "坐了1小时啦，起来伸个懒腰", "久坐提示文案")
+	_check(r.sit_minutes() >= 60, "提醒不等于已起身")
 	r.stand_up()
 	_check(r.sit_minutes() == 0, "站起来后计时归零")
 
@@ -66,6 +67,14 @@ func _ready() -> void:
 	_check(not r.add_alarm("25:00", "", "daily"), "拒绝非法时间")
 	_check(not r.add_memo("", "", ""), "拒绝空标题")
 	_check(not r.add_memo("x", "", "2026-13-01"), "拒绝非法日期")
+
+	_check(not r.add_memo("x", "", "2026-02-29"), "拒绝平年二月二十九")
+	_check(r._valid_date("2028-02-29"), "接受闰日")
+	_check(not r._valid_date("2026-4-1"), "日期必须补零")
+	r.log_water(150)
+	_check(r.last_cup() == 150, "可撤销上一杯")
+	r.undo_water()
+	_check(r.today_ml() == 250 and r.cups_today() == 1 and r.last_cup() == 0, "撤销恢复水量和杯数")
 
 	# --- persistence
 	var r2 = Reminders.new()

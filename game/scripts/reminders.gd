@@ -106,6 +106,8 @@ func _roll_day() -> void:
 	var water: Dictionary = _data["water"]
 	if str(water.get("day", "")) == _today():
 		return
+	water.erase("snooze_until")
+	water.erase("undo")
 	water["day"] = _today()
 	water["today_ml"] = 0
 	water["cups"] = 0
@@ -115,6 +117,19 @@ func _roll_day() -> void:
 # ---------------------------------------------------------------- tick
 
 
+func snooze(kind: String) -> void:
+	if kind in ["water", "sit"]:
+		_data[kind]["snooze_until"] = Time.get_unix_time_from_system() + 600.0
+		_save()
+
+
+func _due(record: Dictionary, now: float, normal_time: float) -> bool:
+	if now < float(record.get("snooze_until", normal_time)):
+		return false
+	record.erase("snooze_until")
+	return true
+
+
 func _update() -> void:
 	_roll_day()
 	var now := Time.get_unix_time_from_system()
@@ -122,7 +137,7 @@ func _update() -> void:
 	var water: Dictionary = _data["water"]
 	var interval := maxf(5.0, float(water.get("interval_min", 60))) * 60.0
 	if bool(water.get("enabled", true)) and today_ml() < goal_ml():
-		if now - float(water.get("last_remind", now)) >= interval:
+		if _due(water, now, float(water.get("last_remind", now)) + interval):
 			water["last_remind"] = now
 			_save()
 			var left := maxi(0, goal_ml() - today_ml())
@@ -130,8 +145,9 @@ func _update() -> void:
 
 	var sit: Dictionary = _data["sit"]
 	var sit_gap := maxf(5.0, float(sit.get("interval_min", 60))) * 60.0
-	if bool(sit.get("enabled", true)) and now - float(sit.get("since", now)) >= sit_gap:
-		sit["since"] = now
+	var last := float(sit.get("last_remind", sit.get("since", now)))
+	if bool(sit.get("enabled", true)) and _due(sit, now, last + sit_gap):
+		sit["last_remind"] = now
 		_save()
 		notice.emit("sit", "坐了%s啦，起来伸个懒腰"
 				% _duration_words(int(sit_gap / 60.0)))
@@ -223,6 +239,8 @@ func log_water(ml: int) -> void:
 		return
 	_roll_day()
 	var water: Dictionary = _data["water"]
+	water["undo"] = {"ml": ml, "last": water["last_remind"]}
+	water.erase("snooze_until")
 	water["today_ml"] = today_ml() + ml
 	water["cups"] = cups_today() + 1
 	# Drinking restarts the "time for water" clock.
@@ -233,6 +251,7 @@ func log_water(ml: int) -> void:
 
 
 func set_water_enabled(on: bool) -> void:
+	_data["water"].erase("snooze_until")
 	_data["water"]["enabled"] = on
 	_data["water"]["last_remind"] = Time.get_unix_time_from_system()
 	_save()
@@ -252,7 +271,26 @@ func set_goal(ml: int) -> void:
 	changed.emit()
 
 
+func last_cup() -> int:
+	_roll_day()
+	return int(_data.water.get("undo", {}).get("ml", 0))
+
+
+func undo_water() -> void:
+	var ml := last_cup()
+	if ml <= 0:
+		return
+	var water: Dictionary = _data.water
+	water.today_ml = maxi(0, today_ml() - ml)
+	water.cups = maxi(0, cups_today() - 1)
+	water.last_remind = water.undo.last
+	water.erase("undo")
+	_save()
+	changed.emit()
+
+
 func reset_water_day() -> void:
+	_data.water.erase("undo")
 	_data["water"]["today_ml"] = 0
 	_data["water"]["cups"] = 0
 	_save()
@@ -287,6 +325,8 @@ func set_sit_interval(minutes: int) -> void:
 
 
 func stand_up() -> void:
+	_data["sit"].erase("snooze_until")
+	_data["sit"].erase("last_remind")
 	_data["sit"]["since"] = Time.get_unix_time_from_system()
 	_save()
 	changed.emit()
@@ -407,7 +447,11 @@ func _valid_date(text: String) -> bool:
 	var y := int(parts[0])
 	var m := int(parts[1])
 	var d := int(parts[2])
-	return y >= 2020 and y <= 2100 and m >= 1 and m <= 12 and d >= 1 and d <= 31
+	if y < 2020 or y > 2100 or m < 1 or m > 12 or d < 1 or text != "%04d-%02d-%02d" % [y, m, d]:
+		return false
+	var leap := y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+	var days := [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+	return d <= days[m - 1]
 
 
 # ---------------------------------------------------------------- misc

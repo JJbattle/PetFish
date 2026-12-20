@@ -46,9 +46,15 @@ func _ready() -> void:
 
 	# --- water reminder: action card with amounts + 稍后, no chat banner ---
 	pet._on_notice("water", "该喝水啦 · 还差 500 ml")
+	_check(not pet._notice_card.visible, "reminder starts collapsed")
+	var click_water := InputEventMouseButton.new()
+	click_water.button_index = MOUSE_BUTTON_LEFT
+	click_water.pressed = true
+	click_water.position = pet._bubble_rect.get_center()
+	pet._input(click_water)
 	_check(not pet._chat_open, "water reminder does not open the chat")
 	_check(pet._notice_card.visible, "water reminder shows the action card")
-	_check(_button_texts() == ["🥤 150 ml", "🥤 250 ml", "🥤 500 ml", "稍后"],
+	_check(_button_texts() == ["🥤 150 ml", "🥤 250 ml", "🥤 500 ml", "10 分钟后提醒"],
 		"water card has the three amounts and 稍后")
 	_check(not pet._chat_panel._notice_banner.visible, "water keeps the chat banner down")
 	await _shot(vp, "water_card.png")
@@ -63,9 +69,15 @@ func _ready() -> void:
 
 	# --- sit reminder: follow-along / already moved / 稍后 ---
 	pet._on_notice("sit", "坐了1小时啦，起来动动")
+	_check(not pet._notice_card.visible, "reminder starts collapsed")
+	var click_sit := InputEventMouseButton.new()
+	click_sit.button_index = MOUSE_BUTTON_LEFT
+	click_sit.pressed = true
+	click_sit.position = pet._bubble_rect.get_center()
+	pet._input(click_sit)
 	_check(not pet._chat_open, "sit reminder does not open the chat")
 	_check(pet._notice_card.visible, "sit reminder shows the action card")
-	_check(_button_texts() == ["跟我动 1 分钟", "我已经活动了", "稍后"],
+	_check(_button_texts() == ["跟我动 1 分钟", "我已经活动了", "10 分钟后提醒"],
 		"sit card has follow-along, already-moved and 稍后")
 	await _shot(vp, "sit_card.png")
 
@@ -79,7 +91,7 @@ func _ready() -> void:
 	pet._on_notice_action("activity_a")
 	_check(pet._activity_active, "activity starts")
 	_check(pet._activity != null and pet._activity.state() == "running", "session running")
-	_check(pet._activity.current_clip() == "activity_ready", "session begins with the ready pose")
+	_check(pet._activity.current_clip() == "needs_input", "session begins with the ready pose")
 	_check(pet._bubble_label.text.find("原地巡逻") != -1, "bubble reports the running package")
 	_check(pet._notice_card.visible, "activity bar is up")
 	_check(_button_texts() == ["暂停", "结束"], "activity bar has pause and end")
@@ -95,7 +107,7 @@ func _ready() -> void:
 	pet._on_notice_action("activity_end")
 	_check(not pet._activity_active, "end clears the activity flag")
 	_check(pet._activity.state() == "idle", "end stops the session")
-	_check(not pet._notice_card.visible or _button_texts() == ["跟我动 1 分钟", "我已经活动了", "稍后"],
+	_check(not pet._notice_card.visible or _button_texts() == ["跟我动 1 分钟", "我已经活动了", "10 分钟后提醒"],
 		"ending early re-offers the sit card")
 
 	_finish()

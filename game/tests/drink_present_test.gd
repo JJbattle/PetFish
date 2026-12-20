@@ -57,14 +57,14 @@ func _ready() -> void:
 	pet._refresh_status()
 	if not await _wait_anim("working", 8.0):
 		_fail("never reached working base (at %s)" % pet._anim)
-		Stage.ok("drink_present finished, failures=%d" % failures)
+		_finish()
 		return
 
 	# open the menu and wait for the offered hand to hold
 	pet._set_menu_open(true)
 	if not await _wait_present(6.0):
 		_fail("opening the menu never raised a present pose (at %s)" % pet._anim)
-		Stage.ok("drink_present finished, failures=%d" % failures)
+		_finish()
 		return
 	print("menu open: phase=%s anim=%s" % [pet._present_phase, pet._anim])
 
@@ -115,10 +115,10 @@ func _ready() -> void:
 
 	if pet._queue.size() != 0:
 		_fail("%d item(s) left in the queue" % pet._queue.size())
-	if pet._anim != "working":
+	if not _working():
 		_fail("did not return to working after drinking (at %s)" % pet._anim)
 
-	Stage.ok("drink_present finished, failures=%d" % failures)
+	_finish()
 
 
 func _check_layout() -> void:
@@ -144,7 +144,7 @@ func _track(secs: float) -> void:
 		var cur := "%s/%s" % [pet._anim, pet._present_phase]
 		if seq.is_empty() or seq[-1] != cur:
 			seq.append(cur)
-		if pet._present_phase == "" and pet._anim == "working" \
+		if pet._present_phase == "" and _working() \
 				and not pet._chain_busy() and pet._queue.is_empty():
 			return
 	print("SEQ ", str(seq))
@@ -153,7 +153,7 @@ func _track(secs: float) -> void:
 func _wait_anim(anim: String, secs: float) -> bool:
 	var until := Time.get_ticks_msec() + int(secs * 1000.0)
 	while Time.get_ticks_msec() < until:
-		if pet._anim == anim and not pet._chain_busy():
+		if (pet._anim == anim or (anim == "working" and _working())) and not pet._chain_busy():
 			return true
 		await get_tree().process_frame
 	return false
@@ -171,3 +171,14 @@ func _wait_present(secs: float) -> bool:
 func _fail(what: String) -> void:
 	failures += 1
 	printerr("CHECK FAIL: ", what)
+
+
+func _working() -> bool:
+	if pet._rig_seated == null:
+		return pet._anim == "working"
+	return pet._shown_rig == "seated" and pet._rig_loops.get("seated") == "seat_work_loop"
+
+
+func _finish() -> void:
+	print("drink_present finished, failures=", failures)
+	get_tree().quit(1 if failures else 0)

@@ -12,6 +12,10 @@ secrets.json
 # Debug captures from game/tests
 tools/_debug/
 
+# Generated mascot assets (re-downloadable: tools/fetch_aboutme_pets.py +
+# tools/process_pet_sprites.py).  ~557MB of repacked WebP, not for git.
+game/assets/pets/
+
 # Windows export builds
 dist/
 

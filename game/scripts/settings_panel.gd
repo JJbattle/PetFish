@@ -53,6 +53,8 @@ var _memo_date_edit: LineEdit
 var _api_key_edit: LineEdit
 var _api_key_status: Label
 
+var _undo: Button
+var _reset: Button
 var _hint: Label
 var _hint_timer := 0.0
 var _loading := false
@@ -103,7 +105,7 @@ func _build() -> void:
 	style.shadow_size = 12
 	add_theme_stylebox_override("panel", style)
 
-	var title := _label("⏰ 提醒设置", 16, C_WORK)
+	var title := _label("日常与设置", 16, C_WORK)
 	title.position = Vector2(14, 7)
 	title.size = Vector2(220, 26)
 	add_child(title)
@@ -133,6 +135,10 @@ func _build() -> void:
 	_hint.size = Vector2(size.x - 28, 16)
 	_hint.visible = false
 	add_child(_hint)
+
+
+func open_section(section: String) -> void:
+	_tabs.current_tab = 3 if section == "memo" else 2
 
 
 func _tab(tab_name: String) -> VBoxContainer:
@@ -205,13 +211,24 @@ func _build_water(box: VBoxContainer) -> void:
 	_sound_check.toggled.connect(func(on): _setter("sound", on))
 	extra.add_child(_sound_check)
 	extra.add_child(_spacer())
-	var reset := _button("清零今日", 12, Vector2(84, 26))
-	reset.pressed.connect(func(): _reminders.reset_water_day())
-	extra.add_child(reset)
+	_undo = _button("撤销上一杯", 12, Vector2(110, 26))
+	_undo.pressed.connect(func():
+		_reminders.undo_water()
+		_show_hint("已撤销上一杯", C_OK))
+	extra.add_child(_undo)
+	_reset = _button("清零今日", 12, Vector2(84, 26))
+	_reset.pressed.connect(func():
+		if _reset.text == "确认清零":
+			_reminders.reset_water_day()
+			_reset.text = "清零今日"
+		else:
+			_reset.text = "确认清零"
+			_show_hint("再点一次清零今日饮水记录", C_WARN))
+	extra.add_child(_reset)
 
 
 func _build_sit(box: VBoxContainer) -> void:
-	_sit_title = _label("已连续坐 0 分钟", 14, C_TEXT)
+	_sit_title = _label("活动计时 0 分钟", 14, C_TEXT)
 	box.add_child(_sit_title)
 	box.add_child(_label("每小时提醒你站起来动一动，和大肥鱼一起伸个懒腰", 12, C_DIM))
 
@@ -328,7 +345,7 @@ func _on_add_alarm() -> void:
 
 func _on_add_memo() -> void:
 	if not _reminders.add_memo(_memo_title_edit.text, _memo_detail_edit.text, _memo_date_edit.text):
-		_show_hint("标题不能为空，日期格式 YYYY-MM-DD", C_WARN)
+		_show_hint("请填写标题，并检查日期是否有效（YYYY-MM-DD）", C_WARN)
 		return
 	_memo_title_edit.text = ""
 	_memo_detail_edit.text = ""
@@ -388,6 +405,8 @@ func _show_hint(text: String, color: Color) -> void:
 
 func reload() -> void:
 	_loading = true
+	_reset.text = "清零今日"
+	_update_undo()
 	_water_title.text = "今天 %d / %d ml" % [_reminders.today_ml(), _reminders.goal_ml()]
 	_water_bar.max_value = _reminders.goal_ml()
 	_water_bar.value = _reminders.today_ml()
@@ -406,9 +425,15 @@ func reload() -> void:
 	_update_key_status()
 
 
+func _update_undo() -> void:
+	var ml: int = _reminders.last_cup()
+	_undo.disabled = ml == 0
+	_undo.text = "撤销 %d ml" % ml if ml > 0 else "撤销上一杯"
+
+
 func _update_sit_label() -> void:
 	var minutes: int = int(_reminders.sit_minutes())
-	_sit_title.text = "已连续坐 %d 分钟" % minutes
+	_sit_title.text = "活动计时 %d 分钟" % minutes
 	if minutes >= 90:
 		_sit_title.add_theme_color_override("font_color", C_WARN)
 	else:
@@ -485,6 +510,7 @@ func _process(delta: float) -> void:
 		_hint_timer -= delta
 		if _hint_timer <= 0.0:
 			_hint.visible = false
+			_reset.text = "清零今日"
 	if not visible:
 		# a closed card is not being written into, whatever the timer says
 		_typing = 0.0
@@ -493,6 +519,7 @@ func _process(delta: float) -> void:
 	if _refresh_accum < 1.0:
 		return
 	_refresh_accum = 0.0
+	_update_undo()
 	_update_sit_label()
 	_water_title.text = "今天 %d / %d ml" % [_reminders.today_ml(), _reminders.goal_ml()]
 	_water_bar.value = _reminders.today_ml()

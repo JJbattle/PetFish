@@ -71,13 +71,19 @@ func _ready() -> void:
 	# the reminder line plus an action card above the bubble, and the ✕ (dismiss)
 	# clears both.
 	pet._on_notice("sit", "坐太久了，起来动动")
+	_check(not pet._notice_card.visible, "reminder starts collapsed")
+	var click_sit := InputEventMouseButton.new()
+	click_sit.button_index = MOUSE_BUTTON_LEFT
+	click_sit.pressed = true
+	click_sit.position = pet._bubble_rect.get_center()
+	pet._input(click_sit)
 	_check(not pet._chat_open, "sit reminder does not open the chat")
 	_check(pet._notice_card.visible, "sit reminder shows the action card")
 	_check(pet._bubble_notice.find("坐太久了") != -1, "reminder text saved for the bubble")
 	_check(pet._bubble_label.text.find("坐太久了") != -1, "bubble shows the reminder")
 	_check(pet._attention_clip != "", "reminder still pending")
 	await _shot(vp, "sit_card.png")
-	pet._on_chat_closed()
+	pet._on_notice_action("later")
 	_check(pet._attention_clip == "" and pet._bubble_notice == "", "dismiss clears the reminder")
 	_check(not pet._notice_card.visible, "dismiss hides the action card")
 	_check(pet._bubble_label.text.find("和大肥鱼聊聊") != -1, "bubble returns to the prompt after dismiss")
