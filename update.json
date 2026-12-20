@@ -1,5 +1,5 @@
 {
-  "version": "0.1.2",
-  "url": "https://github.com/JJbattle/PetFish/releases/download/v0.1.2/FishPet.exe",
-  "notes": "提醒改为点气泡才动作（喝水/久坐弹动作卡，闹钟/备忘开横幅确认）"
+  "version": "0.1.3",
+  "url": "https://github.com/JJbattle/PetFish/releases/download/v0.1.3/FishPet.exe",
+  "notes": "新增 167 个小女仆动作、共享提醒、快捷菜单与两款游戏。退出旧版后替换 FishPet.exe，保留同目录的 Spine DLL。"
 }
